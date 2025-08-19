@@ -956,6 +956,10 @@ def train(attn_implementation=None):
                     if training_args.bf16 and module.weight.dtype == torch.float32:
                         module = module.to(torch.bfloat16)
 
+    # # if data_args has use_seedable_sample then delete it
+    # if hasattr(data_args, 'use_seedable_sample'):
+    #     delattr(data_args, 'use_seedable_sample')
+
     data_module = make_supervised_data_module(tokenizer=tokenizer,
                                               data_args=data_args)
     trainer = LLaVATrainer(model=model,

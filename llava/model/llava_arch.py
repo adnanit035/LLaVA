@@ -30,7 +30,6 @@ class LlavaMetaModel:
 
     def __init__(self, config):
         super(LlavaMetaModel, self).__init__(config)
-
         if hasattr(config, "mm_vision_tower"):
             self.vision_tower = build_vision_tower(config, delay_load=True)
             self.mm_projector = build_vision_projector(config)
@@ -42,6 +41,18 @@ class LlavaMetaModel:
 
     def get_vision_tower(self):
         vision_tower = getattr(self, 'vision_tower', None)
+        
+        # if vision_tower is None:
+        #     print("Building vision tower... in llava_arch.py")
+        #     if hasattr(config, "mm_vision_tower"):
+        #     self.vision_tower = build_vision_tower(config, delay_load=True)
+        #     self.mm_projector = build_vision_projector(config)
+
+        #     if 'unpad' in getattr(config, 'mm_patch_merge_type', ''):
+        #         self.image_newline = nn.Parameter(
+        #             torch.empty(config.hidden_size, dtype=self.dtype)
+        #         )
+
         if type(vision_tower) is list:
             vision_tower = vision_tower[0]
         return vision_tower
@@ -54,7 +65,7 @@ class LlavaMetaModel:
         mm_patch_merge_type = model_args.mm_patch_merge_type
 
         self.config.mm_vision_tower = vision_tower
-
+        
         if self.get_vision_tower() is None:
             vision_tower = build_vision_tower(model_args)
 
@@ -137,14 +148,25 @@ class LlavaMetaForCausalLM(ABC):
     def get_vision_tower(self):
         return self.get_model().get_vision_tower()
 
-    def encode_images(self, images):
+    def encode_images(self, images, vision_index=None, use_avg_pool=None):
         image_features = self.get_model().get_vision_tower()(images)
+        if vision_index is not None:
+            # print("Inside llava_arch.py: using vision indexes")
+            image_features = image_features[:, vision_index, :]
+        elif use_avg_pool is not None:
+            # print("Inside llava_arch.py: using avg pool")
+            image_features = image_features.reshape(-1, 24, 24, 1024)
+
+            max_dim = use_avg_pool[0] * use_avg_pool[1]
+            image_features = torch.nn.functional.adaptive_avg_pool2d(image_features.permute(0, 3, 1, 2), use_avg_pool).permute(0, 2, 3, 1).reshape(-1, max_dim, 1024)
+
         image_features = self.get_model().mm_projector(image_features)
+    
         return image_features
 
     def prepare_inputs_labels_for_multimodal(
         self, input_ids, position_ids, attention_mask, past_key_values, labels,
-        images, image_sizes=None
+        images, image_sizes=None, vision_index=None, use_avg_pool=None
     ):
         vision_tower = self.get_vision_tower()
         if vision_tower is None or images is None or input_ids.shape[1] == 1:
@@ -154,7 +176,7 @@ class LlavaMetaForCausalLM(ABC):
             if type(images) is list:
                 images = [x.unsqueeze(0) if x.ndim == 3 else x for x in images]
             concat_images = torch.cat([image for image in images], dim=0)
-            image_features = self.encode_images(concat_images)
+            image_features = self.encode_images(concat_images, vision_index, use_avg_pool)
             split_sizes = [image.shape[0] for image in images]
             image_features = torch.split(image_features, split_sizes, dim=0)
             mm_patch_merge_type = getattr(self.config, 'mm_patch_merge_type', 'flat')
@@ -199,7 +221,18 @@ class LlavaMetaForCausalLM(ABC):
             else:
                 raise ValueError(f"Unexpected mm_patch_merge_type: {self.config.mm_patch_merge_type}")
         else:
-            image_features = self.encode_images(images)
+            image_features = self.encode_images(images, vision_index, use_avg_pool)
+
+        # # TODO: As per professor's suggestion, here we can add logic for visual tokens
+        # if vision_index is not None:
+        #     print("Inside llava_arch.py: using vision indexes")
+        #     image_features = image_features[:, vision_index, :]
+        # elif use_avg_pool is not None:
+        #     print("Inside llava_arch.py: using avg pool")
+        #     image_features = image_features.reshape(-1, 24, 24, 4096)
+
+        #     max_dim = use_avg_pool[0] * use_avg_pool[1]
+        #     image_features = torch.nn.functional.adaptive_avg_pool2d(image_features.permute(0, 3, 1, 2), use_avg_pool).permute(0, 2, 3, 1).reshape(-1, max_dim, 4096)
 
         # TODO: image start / end is not implemented here to support pretraining.
         if getattr(self.config, 'tune_mm_mlp_adapter', False) and getattr(self.config, 'mm_use_im_start_end', False):
@@ -239,7 +272,7 @@ class LlavaMetaForCausalLM(ABC):
                 new_labels.append(labels[batch_idx])
                 cur_image_idx += 1
                 continue
-
+            
             image_token_indices = [-1] + torch.where(cur_input_ids == IMAGE_TOKEN_INDEX)[0].tolist() + [cur_input_ids.shape[0]]
             cur_input_ids_noim = []
             cur_labels = labels[batch_idx]

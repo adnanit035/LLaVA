@@ -43,6 +43,18 @@ class LlavaLlamaForCausalLM(LlamaForCausalLM, LlavaMetaForCausalLM):
 
     def __init__(self, config):
         super(LlamaForCausalLM, self).__init__(config)
+
+        print("Before - Vision tower configs: ", config)
+
+        # # FIXME: Added to fix the issue of vision tower not being loaded
+        # try:
+        #     config.mm_vision_tower = "openai/clip-vit-large-patch14-336"
+        #     config.mm_vision_select_layer = -2
+        #     config.mm_hidden_size = 1024
+        #     print("Vision tower configs defined manually!!! ", config)
+        # except:
+        #     print("Error in defining vision tower configs manually!!!")
+        #     pass
         self.model = LlavaLlamaModel(config)
         self.pretraining_tp = config.pretraining_tp
         self.vocab_size = config.vocab_size
@@ -68,24 +80,18 @@ class LlavaLlamaForCausalLM(LlamaForCausalLM, LlavaMetaForCausalLM):
         images: Optional[torch.FloatTensor] = None,
         image_sizes: Optional[List[List[int]]] = None,
         return_dict: Optional[bool] = None,
+        cache_position=None,
+        vision_index=None,
+        use_avg_pool=None,
     ) -> Union[Tuple, CausalLMOutputWithPast]:
 
         if inputs_embeds is None:
             (
-                input_ids,
-                position_ids,
-                attention_mask,
-                past_key_values,
-                inputs_embeds,
-                labels
+                input_ids, position_ids, attention_mask, past_key_values, 
+                inputs_embeds, labels 
             ) = self.prepare_inputs_labels_for_multimodal(
-                input_ids,
-                position_ids,
-                attention_mask,
-                past_key_values,
-                labels,
-                images,
-                image_sizes
+                input_ids, position_ids, attention_mask, past_key_values, labels, 
+                images, image_sizes, vision_index, use_avg_pool
             )
 
         return super().forward(
@@ -98,7 +104,8 @@ class LlavaLlamaForCausalLM(LlamaForCausalLM, LlavaMetaForCausalLM):
             use_cache=use_cache,
             output_attentions=output_attentions,
             output_hidden_states=output_hidden_states,
-            return_dict=return_dict
+            return_dict=return_dict,
+            # cache_position=cache_position
         )
 
     @torch.no_grad()
@@ -129,7 +136,9 @@ class LlavaLlamaForCausalLM(LlamaForCausalLM, LlavaMetaForCausalLM):
                 None,
                 None,
                 images,
-                image_sizes=image_sizes
+                image_sizes=image_sizes,
+                vision_index=kwargs.get("vision_index", None),
+                use_avg_pool=kwargs.get("use_avg_pool", None),
             )
         else:
             inputs_embeds = self.get_model().embed_tokens(inputs)
@@ -152,6 +161,10 @@ class LlavaLlamaForCausalLM(LlamaForCausalLM, LlavaMetaForCausalLM):
             inputs['images'] = images
         if image_sizes is not None:
             inputs['image_sizes'] = image_sizes
+
+        inputs["vision_index"] = kwargs.get("vision_index", None)
+        inputs["use_avg_pool"] = kwargs.get("use_avg_pool", None)
+        
         return inputs
 
 AutoConfig.register("llava_llama", LlavaConfig)
